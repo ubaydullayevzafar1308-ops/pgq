@@ -2,6 +2,7 @@ package pgq
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -227,14 +228,33 @@ func (w *Worker) markSucceeded(ctx context.Context, j fetchedJob) {
 	}
 }
 
+func (w *Worker) markFailed(ctx context.Context, j fetchedJob, jobErr error) {
+	if errors.Is(jobErr, ErrCancel) || j.attempt >= j.maxAttempts {
+		w.markDead(ctx, j, jobErr)
+		return
+	}
+	w.markRetry(ctx, j, jobErr)
+}
+
 const markRetrySQL = `
 UPDATE pgq_jobs
 SET status = 'pending', run_at = $2, updated_at = now(), last_error = $3
 WHERE id = $1`
 
-func (w *Worker) markFailed(ctx context.Context, j fetchedJob, jobErr error) {
+func (w *Worker) markRetry(ctx context.Context, j fetchedJob, jobErr error) {
 	runAt := time.Now().Add(w.cfg.Backoff(j.attempt))
 	if _, err := w.pool.Exec(ctx, markRetrySQL, j.id, runAt, jobErr.Error()); err != nil {
-		w.cfg.Logger.Error("mark job failed", "id", j.id, "error", err)
+		w.cfg.Logger.Error("mark job retry", "id", j.id, "error", err)
+	}
+}
+
+const markDeadSQL = `
+UPDATE pgq_jobs
+SET status = 'dead', updated_at = now(), finished_at = now(), last_error = $2
+WHERE id = $1`
+
+func (w *Worker) markDead(ctx context.Context, j fetchedJob, jobErr error) {
+	if _, err := w.pool.Exec(ctx, markDeadSQL, j.id, jobErr.Error()); err != nil {
+		w.cfg.Logger.Error("mark job dead", "id", j.id, "error", err)
 	}
 }
