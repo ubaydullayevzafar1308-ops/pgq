@@ -66,6 +66,9 @@ func NewWorker(pool *pgxpool.Pool, cfg Config) *Worker {
 	if cfg.RescueAfter <= 0 {
 		cfg.RescueAfter = 15 * time.Minute
 	}
+	if cfg.Backoff == nil {
+		cfg.Backoff = defaultBackoff
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
@@ -224,13 +227,14 @@ func (w *Worker) markSucceeded(ctx context.Context, j fetchedJob) {
 	}
 }
 
-const markFailedSQL = `
+const markRetrySQL = `
 UPDATE pgq_jobs
-SET status = 'pending', run_at = now(), updated_at = now(), last_error = $2
+SET status = 'pending', run_at = $2, updated_at = now(), last_error = $3
 WHERE id = $1`
 
 func (w *Worker) markFailed(ctx context.Context, j fetchedJob, jobErr error) {
-	if _, err := w.pool.Exec(ctx, markFailedSQL, j.id, jobErr.Error()); err != nil {
+	runAt := time.Now().Add(w.cfg.Backoff(j.attempt))
+	if _, err := w.pool.Exec(ctx, markRetrySQL, j.id, runAt, jobErr.Error()); err != nil {
 		w.cfg.Logger.Error("mark job failed", "id", j.id, "error", err)
 	}
 }
