@@ -101,16 +101,23 @@ func (w *Worker) Run(ctx context.Context) error {
 	sem := make(chan struct{}, w.cfg.Concurrency)
 	var wg sync.WaitGroup
 
-	ticker := time.NewTicker(w.cfg.PollInterval)
-	defer ticker.Stop()
+	pollTicker := time.NewTicker(w.cfg.PollInterval)
+	defer pollTicker.Stop()
+
+	rescueTicker := time.NewTicker(w.cfg.RescueAfter / 2)
+	defer rescueTicker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			wg.Wait()
 			return nil
-		case <-ticker.C:
+		case <-pollTicker.C:
 			w.dispatch(ctx, sem, &wg)
+		case <-rescueTicker.C:
+			if err := w.rescueStuck(ctx); err != nil {
+				w.cfg.Logger.Error("rescue stuck jobs", "error", err)
+			}
 		}
 	}
 }
