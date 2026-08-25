@@ -199,13 +199,18 @@ func (w *Worker) fetch(ctx context.Context, limit int) ([]fetchedJob, error) {
 }
 
 func (w *Worker) runJob(ctx context.Context, j fetchedJob) {
+	// detached from ctx: once a job has started, Run's shutdown should wait
+	// for it to finish and record its result rather than cut it off, so
+	// canceling ctx must not cancel the handler or the write that follows it
+	runCtx := context.WithoutCancel(ctx)
+
 	h, ok := w.handlers[j.kind]
 	if !ok {
-		w.markFailed(ctx, j, fmt.Errorf("no handler registered for kind %q", j.kind))
+		w.markFailed(runCtx, j, fmt.Errorf("no handler registered for kind %q", j.kind))
 		return
 	}
 
-	jobCtx, cancel := context.WithTimeout(ctx, w.cfg.JobTimeout)
+	jobCtx, cancel := context.WithTimeout(runCtx, w.cfg.JobTimeout)
 	defer cancel()
 
 	if err := runHandler(jobCtx, h, &JobContext{
@@ -215,10 +220,10 @@ func (w *Worker) runJob(ctx context.Context, j fetchedJob) {
 		MaxAttempts: j.maxAttempts,
 		payload:     j.payload,
 	}); err != nil {
-		w.markFailed(ctx, j, err)
+		w.markFailed(runCtx, j, err)
 		return
 	}
-	w.markSucceeded(ctx, j)
+	w.markSucceeded(runCtx, j)
 }
 
 // runHandler recovers from a handler panic and reports it as an error, so a
