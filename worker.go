@@ -107,12 +107,20 @@ func (w *Worker) Run(ctx context.Context) error {
 	rescueTicker := time.NewTicker(w.cfg.RescueAfter / 2)
 	defer rescueTicker.Stop()
 
+	var wake chan struct{}
+	if w.cfg.UseNotify {
+		wake = make(chan struct{}, 1)
+		go w.notifyLoop(ctx, wake)
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			wg.Wait()
 			return nil
 		case <-pollTicker.C:
+			w.dispatch(ctx, sem, &wg)
+		case <-wake:
 			w.dispatch(ctx, sem, &wg)
 		case <-rescueTicker.C:
 			if err := w.rescueStuck(ctx); err != nil {
